@@ -8,6 +8,7 @@ const { consoleFormat } = require('./src/consoleFormat');
 const streets = require('./src/geocoding/streets');
 const places = require('./src/geocoding/places');
 const osmStreets = require('./src/geocoding/osmStreets');
+const osmRoads = require('./src/geocoding/osmRoads');
 const llmQueue = require('./src/ai/llmQueue');
 const moment = require('moment-timezone');
 const fs = require('fs');
@@ -821,10 +822,11 @@ function loadStreetGazetteer(db) {
         + (osmCount ? ` + ${osmCount} from OpenStreetMap` : ''));
       resolve(streetGazetteer.length);
       // OpenStreetMap names in the background (saved list at once; refetched weekly, ~1 minute)
-      getTargetViewbox().then((box) => osmStreets.load(box, logger)).then(() => {
+      getTargetViewbox().then((box) => osmStreets.load(box, logger).then(() => {
         const n = mergeOsmStreets();
         if (n && n !== osmCount) logger.info(`[Geocoding] Street list: ${streetGazetteer.length} streets (${n} from OpenStreetMap)`);
-      }).catch((e) => logger.warn(`[Geocoding] OpenStreetMap streets not added: ${e.message}`));
+        return osmRoads.load(box, logger); // road shapes for intersections (saved copy at once; weekly download in tiles)
+      })).catch((e) => logger.warn(`[Geocoding] OpenStreetMap streets not added: ${e.message}`));
     });
   });
 }
@@ -967,7 +969,14 @@ async function placeInTargetArea(place) {
   }
 }
 
+// Farm-to-market roads said by number alone ("13125 1960 Road West", "2920 Rd & Kuykendahl Rd")
+function withFmRoads(address) {
+  return String(address || '').replace(/(^|&\s*|\band\s+|\b\d{3,6},?\s+)(\d{3,4})\s+(?:Rd|Road)\b/gi, '$1FM $2');
+}
+
 async function geocodeAddressWithLocationIQ(address) {
+  const fm = withFmRoads(address);
+  if (fm !== address) { logger.info(`[Geocoding] Read as a farm-to-market road: "${address}" -> "${fm}"`); address = fm; }
   try {
     const viewbox = await getTargetViewbox();
     const spokenStreet = streets.streetOf(address);
@@ -1012,6 +1021,17 @@ async function geocodeAddressWithLocationIQ(address) {
             logger.info(`[Geocoding] "${parts[0]}" ${local.corrected ? `not found; likely "${local.name}" (match ${local.score})` : `found as "${local.name}"`} in the local place list`);
           }
         }
+      }
+    }
+
+    // An intersection the geocoder can't place ("Darrington Rd & Gessner Rd"): where the two
+    // roads meet in the OpenStreetMap road shapes, then the usual check that it's in the area
+    const corner = parts[0] && parts[0].split(/\s+(?:&|and)\s+/i);
+    if (!pick && corner && corner.length === 2) {
+      const meet = osmRoads.intersect(corner[0], corner[1]);
+      if (meet) {
+        pick = await placeInTargetArea({ name: `${meet.names[0]} & ${meet.names[1]}`, lat: meet.lat, lon: meet.lon });
+        if (pick) logger.info(`[Geocoding] "${parts[0]}" placed where ${meet.names[0]} meets ${meet.names[1]} (OpenStreetMap road shapes)`);
       }
     }
 

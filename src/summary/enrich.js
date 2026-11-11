@@ -20,8 +20,15 @@ const STATUSES = ['dispatched', 'en route', 'on scene', 'under control', 'cleare
 const BEFORE_SEC = 5 * 60;      // same-talkgroup traffic before the first call
 const AFTER_SEC = 15 * 60;      // and after the last one (capped at the window end)
 const STREET_BEFORE_SEC = 30 * 60;
-const MAX_CONTEXT_CALLS = 45;
+// The nearby traffic is capped by length, not by call count: with each transmission
+// sent on its own a busy dispatch channel has 80+ short calls in the window, and a
+// count cap kept only the first ten minutes or so, missing the follow-ups ("no
+// injuries", "one in custody") that correct an incident. About 4500 tokens, so the
+// prompt still fits the default 8192 context with room for the reply.
+const MAX_CONTEXT_CHARS = 18000;
 const MAX_LINE_CHARS = 400;
+const LINE_META_CHARS = 90; // "[id … | time | talkgroup | address: …]" around each transcript
+const lineCost = (c) => Math.min(String(c.transcription || '').length, MAX_LINE_CHARS) + LINE_META_CHARS;
 
 // Words too common in street names to identify one
 const STREET_STOP = new Set(['street', 'road', 'drive', 'avenue', 'lane', 'boulevard', 'parkway', 'freeway', 'highway',
@@ -75,11 +82,17 @@ async function buildContext(all, incident, o) {
   const byId = new Map();
   for (const c of [...incident.calls, ...found]) if (!byId.has(String(c.id))) byId.set(String(c.id), c);
   let calls = [...byId.values()];
-  if (calls.length > MAX_CONTEXT_CALLS) {
+  if (calls.reduce((n, c) => n + lineCost(c), 0) > MAX_CONTEXT_CHARS) {
+    // The incident's own calls always stay; then the nearest calls in time, while they fit
     const core = calls.filter((c) => coreIds.has(String(c.id)));
-    const rest = calls.filter((c) => !coreIds.has(String(c.id)))
-      .sort((a, b) => Math.abs(a.timestamp - tmin) - Math.abs(b.timestamp - tmin))
-      .slice(0, Math.max(0, MAX_CONTEXT_CALLS - core.length));
+    let chars = core.reduce((n, c) => n + lineCost(c), 0);
+    const rest = [];
+    for (const c of calls.filter((x) => !coreIds.has(String(x.id)))
+      .sort((a, b) => Math.abs(a.timestamp - tmin) - Math.abs(b.timestamp - tmin))) {
+      if (chars + lineCost(c) > MAX_CONTEXT_CHARS) break;
+      rest.push(c);
+      chars += lineCost(c);
+    }
     calls = [...core, ...rest];
   }
   calls.sort((a, b) => a.timestamp - b.timestamp);
@@ -195,4 +208,4 @@ function mergeDuplicates(incidents) {
   return out;
 }
 
-module.exports = { buildContext, buildPrompt, applyReply, mergeDuplicates, streetTokens, CLEARS_IT, MAX_CONTEXT_CALLS };
+module.exports = { buildContext, buildPrompt, applyReply, mergeDuplicates, streetTokens, CLEARS_IT, MAX_CONTEXT_CHARS };

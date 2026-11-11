@@ -200,3 +200,5 @@ Coot Cemetery => Cude Cemetery    # 5
 Robert Cemetery => Roberts Cemetery    # 8
 Tomwell Cemetery => Tomball Cemetery
 Tumble Cemetery => Tomball Cemetery
+Curve Gendall => Kuykendahl    # COM 2 "2920 Road and Curve Gendall Road"
+Curve Kendall => Kuykendahl
