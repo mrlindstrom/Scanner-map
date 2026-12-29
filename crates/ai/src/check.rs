@@ -50,7 +50,7 @@ impl Said {
             let before = &self.list[i.saturating_sub(2)..i];
             let named = before.iter().any(|w| NAMED.contains(&w.as_str()));
             let timed = self.list.get(i + 1).is_some_and(|w| w == "at") && self.list.get(i + 2).is_some_and(is_time);
-            // "Medic 56 at 5820 Little York Road": there a street follows, after the time only more numbers or nothing.
+            // "Medic 56 at 1290 Main Street": there a street follows, after the time only more numbers or nothing.
             timed && (named || self.list.get(i + 3).is_none_or(|w| w.bytes().all(|b| b.is_ascii_digit())))
         })
     }
@@ -438,9 +438,9 @@ mod tests {
     #[test]
     fn the_dispatchers_own_number_is_no_house() {
         for (said, number, street, want) in [
-            ("That is clear. Audible holdup. Tommy Hill figure 635 at 1353.", "635", "Tommy Hill", None), ("This is the best on leafy laurel drive 405 at 1344", "405", "leafy laurel drive", None),
-            ("Fraud, Corsi Court, reference number 655 at 1202. 1202 1202", "655", "Corsi Court", None), ("Meet the citizen at 21402 Silver Bridge Drive, reference number 913 at 1220.", "21402", "Silver Bridge Drive", Some("21402")),
-            ("Suspicious person, 257 Talkers Wood Drive reference 292 at 1332.", "257", "Talkers Wood Drive", Some("257")), ("Fall, 405 at 1344 Elm Street", "1344", "Elm Street", Some("1344")),
+            ("That is clear. Audible holdup. Tommy Hill figure 635 at 1353.", "635", "Tommy Hill", None), ("This is the best on sample laurel drive 405 at 1344", "405", "sample laurel drive", None),
+            ("Fraud, Sample Court, reference number 655 at 1202. 1202 1202", "655", "Sample Court", None), ("Meet the citizen at 1200 Sample Creek Drive, reference number 913 at 1220.", "1200", "Sample Creek Drive", Some("1200")),
+            ("Suspicious person, 250 Sample Wood Drive reference 292 at 1332.", "250", "Sample Wood Drive", Some("250")), ("Fall, 405 at 1344 Elm Street", "1344", "Elm Street", Some("1344")),
             ("Alarm at 635 Tommy Hill, reference 635 at 1353.", "635", "Tommy Hill", Some("635")), ("Robbery, 635 Tommy Hill at 2 stores", "635", "Tommy Hill", Some("635")),
         ] {
             let e = run(said, answer(json!([{ "house_number": number, "street": street }]), json!([])));
