@@ -41,7 +41,7 @@ const TABLE: &[Row] = &[
     (r"(?:wires?|liars) (?:down|arcing|burning|hanging)|\b(?:low|down)[- ]?hanging (?:wire|cable|power ?line)s?\b|electrical (?:hazard|odor|problem)|power ?lines? down|transformer|arcing", "Wires down", "utility", P3, Fire),
     (r"odor of smoke|smell of smoke|smoke (?:condition|investigation|in the area)|haze of smoke", "Smoke investigation", "fire", P2, Fire),
     (r"rollover|overturned (?:vehicle|car)|(?:collision|crash|accident|mvc|mva|pdc|pic)s? with (?:injur(?:y|ies)|entrapment)|person(?:al)? injury (?:collision|accident|crash)|injury (?:collision|crash|accident)|(?:pedestrian|(?:bi|motor)?cyclist) (?:was |has been )?(?:struck|hit)|struck by (?:a )?(?:vehicle|car)|(?:motorcycle|bicycle|auto) (?:accident|crash|collision|versus)|(?:auto|vehicle|car) (?:vs|versus) ped(?:estrian)?", "Crash with injuries", "crash", P2, Fire),
-    (r"hit and run|hit-and-run", "Hit and run", "crash", P3, Police),
+    (r"hit and run|hit-and-run|\bfsgi\b|fail(?:ed|ure|ing)? to stop and (?:give|render)", "Hit and run", "crash", P3, Police),
     (r"(?:vehicle|traffic|motor vehicle|car|auto|property damage) (?:collision|crash|accident)|collision|fender bender|\bmv[ac]\b|\bcrash\b|\baccident\b|10-?50\b|(?:trailer|car|truck|vehicle|suv|van|bus) (?:versus|vs) (?:car|truck|vehicle|suv|van|bus|pole|tree)", "Crash", "crash", P3, Police),
     // "Reported unconscious person" is often written down as "report on conscious person". Nobody is sent to one of those.
     (r"overdose|\bnarcan\b|unresponsive|unconscious|\bconscious person|passed out|not responsive", "Unconscious person", "medical", P1, Ems),
@@ -73,17 +73,18 @@ const TABLE: &[Row] = &[
     (r"mental (?:health|subject|patient)|emotionally disturbed|\bedp\b|psychiatric|behavioral emergency|\bpsych\b", "Mental health call", "welfare", P3, Police),
     (r"suspicious (?:person|vehicle|subject|male|female|activity|package|situation|car|man)|prowler", "Suspicious person or vehicle", "suspicious", P3, Police),
     (r"trespass", "Trespassing", "disturbance", P4, Police),
-    (r"vandalism|destruction of property|malicious", "Vandalism", "disturbance", P4, Police),
+    (r"vandali[sz]|destruction of property|malicious", "Vandalism", "disturbance", P4, Police),
     (r"noise (?:complaint|disturbance)|loud (?:music|party)|disorderly|disturbance|unwanted (?:guest|person|subject)|refusing to leave|panhandl", "Disturbance", "disturbance", P3, Police),
     (r"disabled (?:vehicle|motorist)|road (?:hazard|obstruction)|debris in the road|traffic (?:hazard|control|light|signal)|tree (?:down|blocking|in the road)|abandoned vehicle|stranded motorist", "Traffic hazard", "traffic", P4, Police),
     (r"traffic stop|vehicle stop|pulling (?:one )?over|out with (?:a )?(?:vehicle|traffic)", "Traffic stop", "traffic", P4, Police),
     (r"drunk driver|\bdui\b|\bdwi\b|impaired driver|reckless driver|driving under", "Impaired driver", "traffic", P3, Police),
-    (r"(?:dog|animal) bite|bitten by|loose (?:dog|animal)|dogs? (?:is |are )?(?:running )?loose|animal (?:complaint|control|cruelty)|injured deer|aggressive dog", "Animal call", "animal", P4, Police),
+    (r"(?:dog|animal) bite|bitten by|animal aggressive|aggressive animal|loose (?:dog|animal)|dogs? (?:is |are )?(?:running )?loose|animal (?:complaint|control|cruelty)|injured deer|aggressive dog", "Animal call", "animal", P4, Police),
     (r"water main|flooding|burst pipe|broken pipe|water leak", "Water leak or flooding", "utility", P3, PublicWorks),
     (r"\bsigper\b|\binter(?:person|versus)\b|(?:sick|(?:alpha|bravo|charlie|omega|delta) (?:thick|six|6)) (?:person|subject|male|female)|\bvomiting\b|\bfever\b|general (?:illness|weakness)|abdominal pain|back pain|\bdizz|\bnausea|\bfainting|syncop|altered mental|high blood pressure|\bpain\b|injured (?:person|subject|male|female)|\binjury\b|medical (?:emergency|call|alarm|assist)|ill person|\bambulance (?:needed|requested)", "Sick or injured person", "medical", P3, Ems),
     (r"explosion|bomb threat|suspicious device", "Explosion or bomb threat", "hazmat", P1, Fire),
     (r"\bfire(?: is| was)? (?:already |now )?out\b", "Fire, already out", "fire", P3, Fire),
     (r"elev\w+ malfunction|elevator (?:problem|alarm)|stuck elevator", "Elevator problem", "other", P4, Fire),
+    (r"\bmeets? (?:with )?(?:the |a )?citizen", "Meet the citizen", "other", P4, Police),
     (r"investigate|\binvestigation\b|public service|service call|\blockout\b|locked (?:in|out)", "Service call", "other", P4, Other),
 ];
 
@@ -149,16 +150,35 @@ fn excluded(name: &str, after: &str) -> bool {
 /// "Battery Lane" is an address. "Personal injury accident highway" is still a crash.
 static STREET: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^ (?:Street|St|Avenue|Ave|Road|Rd|Drive|Dr|Lane|Ln|Court|Ct|Place|Pl|Way|Terrace|Ter|Circle|Cir|Boulevard|Blvd|Parkway|Pkwy|Trail|Highway|Hwy)\b").expect("regex"));
 
+static CHASED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\b(?:dogs?|animals?|pit ?bulls?|coyotes?|hogs?)\b[^.]*\bchas(?:ing|ed)\b|\bchased by (?:a |an |the |two )?(?:\w+ )?(?:dogs?|animals?|pit ?bulls?)\b").expect("regex"));
+
 /// Every kind described, in the order the table ranks them. Denied ones ("no fire") are left out.
 pub fn find(text: &str) -> Vec<Kind> {
     let mut out: Vec<Kind> = vec![];
+    // "A loose dog chasing the reporter" is no police pursuit.
+    let by_animal = CHASED.is_match(text) && !text.to_lowercase().contains("pursuit");
     for (re, (_, name, category, priority, service)) in KINDS.iter() {
         let hit = re.find_iter(text).find(|m| !NOT.is_match(&text[..m.start()]) && !excluded(name, &text[m.end()..]) && (*category == "crash" || !STREET.is_match(&text[m.end()..])));
-        if hit.is_some() {
+        if hit.is_some() && !(by_animal && *name == "Pursuit") {
             out.push(Kind { name, category, priority: *priority, service: *service });
         }
     }
     out
+}
+
+/// The part about the call being sent out: "vandalism on Oak Street, Midtown holding a welfare check" goes on with calls that wait.
+/// A man holding a knife isn't one of those.
+pub fn sent_out(text: &str) -> &str {
+    static WAITING: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\bholding (?:an?|the|two|three|(?:a )?couple(?: of)?) ").expect("regex"));
+    let Some(at) = WAITING.find(text).map(|m| m.start()) else { return text };
+    let is_wait = !find(&text[at..]).is_empty() && !find(&text[at..]).iter().any(|k| k.category == "weapon");
+    if is_wait && !find(&text[..at]).is_empty() { &text[..at] } else { text }
+}
+
+/// "Engine 2, commercial alarm": what a fire engine is sent to is no burglary, unless somebody says so.
+pub fn is_for_police(text: &str) -> bool {
+    static SAID: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)burglar|intrusion|intruder|panic|hold ?up|robbery|break[- ]?in").expect("regex"));
+    SAID.is_match(text)
 }
 
 /// Words that describe incidents and so never belong to a street name read without its type.
@@ -185,6 +205,24 @@ mod tests {
             ("electrical hazard inside", "Wires down"), ("six person tent", ""), ("Personal Injury Accident Highway, BLS", "Crash with injuries"), ("Person Injury Accident Highway", "Crash with injuries"), ("Charlie CBA", "Stroke"), ("house fire, alarms sounding", "Structure fire"), ("fall valuation, routine", "Fall"),
         ] {
             assert_eq!(first(said), want, "{said}");
+        }
+    }
+
+    #[test]
+    fn a_dog_that_chases_somebody_is_no_pursuit() {
+        assert_eq!(first("Animal aggressive, there is a loose dog in the area chasing and barking at the reporter"), "Animal call");
+        assert_eq!(first("Units chasing a white sedan on Main Street"), "Pursuit");
+        assert_eq!(first("K9 unit in pursuit, dog is chasing him"), "Pursuit");
+    }
+
+    #[test]
+    fn calls_that_wait_are_not_the_one_sent_out() {
+        for (said, want) in [
+            ("Juvenile vandalized the property on Oak Street, midtown holding a welfare check, checking the 504 holding an alarm", "Vandalism"), ("Mental health call on Elm Street. Uptown holding a family disturbance.", "Mental health call"),
+            ("Uptown holding a disturbance at Oak and Main", "Disturbance"), ("Disturbance, male holding a knife", "Person with a weapon"), ("Disturbance, she is holding a baby", "Disturbance"),
+            ("Charles 86 it's an FSGI, 1200 Sample Forest Drive", "Hit and run"), ("238 meet the citizen 1300 Sample Brook Lane", "Meet the citizen"), ("3 boy meets citizen", "Meet the citizen"),
+        ] {
+            assert_eq!(first(sent_out(said)), want, "{said}");
         }
     }
 

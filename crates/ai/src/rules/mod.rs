@@ -19,6 +19,11 @@ pub(crate) use status::frees_others;
 
 /// Dispatch wording.
 static SENDS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\b(?:respond(?: (?:to|for|on))?\b|box alarm|box area|caller (?:states|advis|report)|report(?:ed|s|ing)? (?:of|a)\b|for (?:a|an|the) \w+|reference (?:a|the)|start (?:for|to)|units? (?:to|for)|call for service|priority (?:one|two|three|four|\d)|cross(?:es)? (?:street|of)|time ?out|complainant|on box)").expect("regex"));
+/// "No more wreckers, 1200 Sample Freeway": told to everybody, and the opposite of sending one.
+pub(crate) fn called_off(text: &str) -> bool {
+    static OFF: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\bno (?:more |other |further |additional )?(?:wreckers?|tow trucks?)\b|\b(?:wreckers?|tow trucks?) (?:is |are )?(?:not|no longer) needed").expect("regex"));
+    OFF.is_match(text)
+}
 /// A unit talking about itself.
 static SELF: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\b(?:show (?:me|us)|i'?m|i'll|we'?re|we'll|we have|we got|i have|i got|be advised we|put (?:me|us)|we are|i am|my location|our location)\b").expect("regex"));
 static PRIORITY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\b(?:priority|pri)[ -]?(one|two|three|four|1|2|3|4)\b|\b(echo|delta|charlie|bravo|alpha|omega)[ -](?:level|response)\b|\bcode[ -](three|3)\b").expect("regex"));
@@ -146,7 +151,7 @@ fn one(src: &str, req: &ExtractRequest) -> Extraction {
     let mut spots = places::find(&t, &found, &req.area);
     // "5270 Hartford, Unit 204": the apartment, read as part of the address.
     found.retain(|f| !spots.iter().any(|s| s.mention.unit.is_some() && (s.from..s.to).contains(&f.from)));
-    let kinds = types::find(src);
+    let kinds = types::find(types::sent_out(src));
     // On a fire or EMS channel "engine" calls aren't police work, so prefer a kind of the channel's own service.
     let own = |k: &&types::Kind| match req.service { Service::Ems | Service::Fire => matches!(k.service, Service::Ems | Service::Fire), Service::Police => true, _ => true };
     let dispatcher = matches!(req.role, TalkgroupRole::Dispatch);
@@ -154,6 +159,9 @@ fn one(src: &str, req: &ExtractRequest) -> Extraction {
     let named_care = CARE_FIRST.is_match(src) && spots.iter().any(|s| s.mention.house_number.is_some());
     let cared = dispatcher && (named_care || !found.is_empty() && (CARE.is_match(src) || CARE_FIRST.is_match(src))) || dispatcher && read_out(&t, &found, &spots, req.service) && only_care(&found);
     let plain = kinds.iter().find(own).or(kinds.first());
+    let fire_alarm = types::find("fire alarm").into_iter().next();
+    let is_fire = matches!(req.service, Service::Ems | Service::Fire);
+    let plain = if is_fire && plain.is_some_and(|k| k.name == "Burglar alarm") && !types::is_for_police(src) { fire_alarm.as_ref() } else { plain };
     // "House fire with reported entrapment" is a fire first; that somebody is trapped is told beside it.
     let burning = kinds.iter().find(|k| k.name == "Structure fire").filter(|_| plain.is_some_and(|p| p.name == types::TRAPPED));
     let plain = burning.or(plain);
@@ -164,7 +172,7 @@ fn one(src: &str, req: &ExtractRequest) -> Extraction {
     let talks_of_self = SELF.is_match(src);
     let sends = SENDS.is_match(src) || req.tones;
     let point = spots.iter().any(|s| has_point(&s.mention) && !s.is_hospital);
-    let is_new = kind.is_some() && !talks_of_self && (point && (dispatcher || sends) || dispatcher && sends && (!spots.is_empty() || !found.is_empty()))
+    let is_new = !called_off(src) && kind.is_some() && !talks_of_self && (point && (dispatcher || sends) || dispatcher && sends && (!spots.is_empty() || !found.is_empty()))
         || dispatcher && req.tones && point && !talks_of_self;
     let mut units = status::assign(&t, &found, is_new);
     // The hospital a patient goes to isn't where the incident is.
@@ -301,6 +309,14 @@ pub(crate) fn is_speaker(u: &UnitMention) -> bool {
 #[cfg(test)]
 mod split_tests {
     use super::*;
+
+    #[test]
+    fn a_commercial_alarm_for_an_engine_is_a_fire_alarm() {
+        let kind = |service: Service, said: &str| extract(&ExtractRequest { transcript: said.into(), role: TalkgroupRole::Dispatch, service, ..Default::default() }).incident_type.unwrap_or_default();
+        assert_eq!(kind(Service::Fire, "Engine 2, commercial alarm, 1200 Sample Street, suite 200"), "Fire alarm");
+        assert_eq!(kind(Service::Police, "Charles 45, commercial alarm, 1200 Sample Street"), "Burglar alarm");
+        assert_eq!(kind(Service::Fire, "Engine 2, burglar alarm, 1200 Sample Street"), "Burglar alarm");
+    }
 
     #[test]
     fn more_units_for_a_fire_read_out_before() {
