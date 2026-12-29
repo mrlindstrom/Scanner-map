@@ -211,16 +211,18 @@ fn is_listed(list: &HashSet<String>, system: &str, tgid: i64) -> bool {
     list.contains(&tgid.to_string()) || list.contains(&format!("{}:{tgid}", system.to_lowercase()))
 }
 
-/// People sign in as before. Only "admin" could change things in 2.0.
+/// People sign in as before. Only "admin" could change things in 2.0. Where somebody runs this Scanner Map already,
+/// that one only looks on: an old password shouldn't open the settings behind their back.
 fn accounts(old: &Connection, db: &Db) -> Result<usize> {
     if !columns(old, "users")?.iter().any(|c| c == "salt") {
         return Ok(0);
     }
     let rows: Vec<(String, String, String)> = old.prepare("SELECT username,password_hash,salt FROM users WHERE username<>'' AND password_hash<>''")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<rusqlite::Result<_>>()?;
     db.write(|tx| {
+        let has_admin: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM users WHERE role='admin')", [], |r| r.get(0))?;
         let mut n = 0;
         for (name, hash, salt) in &rows {
-            n += tx.execute("INSERT OR IGNORE INTO users(username,password_hash,role,created_at) VALUES(?1,?2,?3,?4)", params![name.trim(), sm_server::hash_from_v2(salt, hash), if name == "admin" { "admin" } else { "viewer" }, now_ms()])?;
+            n += tx.execute("INSERT OR IGNORE INTO users(username,password_hash,role,created_at) VALUES(?1,?2,?3,?4)", params![name.trim(), sm_server::hash_from_v2(salt, hash), if name == "admin" && !has_admin { "admin" } else { "viewer" }, now_ms()])?;
         }
         Ok(n)
     })
@@ -663,6 +665,21 @@ mod tests {
         assert_eq!((call.system_name.as_str(), call.tg_label.as_str(), call.started_at, call.has_audio), ("Montgomery County, MD", "MCFR 7A2 Disp", 1_744_747_519_000, true));
         assert!(call.placement.is_some() && call.incident_type.is_none());
         assert!(cfg.get().web.upload_ports.is_empty(), "the older one's port stays its own");
+    }
+
+    #[test]
+    fn the_old_admin_only_looks_on_where_somebody_is_admin_already() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = Connection::open_in_memory().unwrap();
+        old.execute_batch("CREATE TABLE users(id INTEGER PRIMARY KEY,username TEXT,password_hash TEXT,salt TEXT); INSERT INTO users VALUES(1,'admin','ab','s1'),(2,'guest','cd','s2');").unwrap();
+        for (there, want) in [("", "admin admin,guest viewer"), ("INSERT INTO users(username,password_hash,role,created_at) VALUES('pat','x','admin',1)", "pat admin,admin viewer,guest viewer"), ("INSERT INTO users(username,password_hash,role,created_at) VALUES('admin','x','admin',1)", "admin admin,guest viewer")] {
+            let db = Db::open(&dir.path().join(format!("{}.db", there.len()))).unwrap();
+            db.write(|tx| Ok(tx.execute_batch(there)?)).unwrap();
+            accounts(&old, &db).unwrap();
+            accounts(&old, &db).unwrap();
+            let users: Vec<String> = db.read(|c| Ok(c.prepare("SELECT username||' '||role FROM users ORDER BY id")?.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?)).unwrap();
+            assert_eq!(users.join(","), want);
+        }
     }
 
     /// Made up, but in the shape the fork writes.
