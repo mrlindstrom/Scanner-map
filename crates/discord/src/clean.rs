@@ -9,9 +9,11 @@ use anyhow::{Context, Result, ensure};
 use serde::Serialize;
 use sm_core::{Talkgroup, config};
 use std::collections::{HashMap, HashSet};
+use std::time::Duration;
 
 /// Discord counts categories too.
 const PER_SERVER: usize = 500;
+const PATIENCE: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -116,7 +118,8 @@ impl Discord {
     /// Returns how many went and how many stayed. `tell` hears how far it is.
     pub async fn delete_channels(&self, chosen: &[String], tell: impl Fn(usize, usize)) -> Result<(usize, usize)> {
         let d = self.settings().context("Connect the Discord bot first")?;
-        let _one = self.0.organizing.try_lock().context("Channels are being moved already")?;
+        // The hourly round is mostly done in a moment.
+        let _one = tokio::time::timeout(PATIENCE, self.0.organizing.lock()).await.ok().context("Channels are being moved already")?;
         let all = self.fresh_rooms(&d).await?;
         let go = to_delete(&d, &all, &chosen.iter().map(String::as_str).collect());
         let mut stayed: HashSet<&str> = HashSet::new();
