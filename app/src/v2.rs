@@ -533,6 +533,25 @@ fn api_keys(file: &Path, db: &Db) -> Result<usize> {
     })
 }
 
+/// Where the website is reached from outside. 2.0 took it without "http://" too.
+fn address(domain: &str) -> Option<String> {
+    let a = domain.trim().trim_end_matches('/');
+    let a = if a.contains("://") { a.to_string() } else { format!("http://{a}") };
+    let host = a.split_once("://")?.1.split(['/', ':']).next()?;
+    // An address that only works on the old computer is no use in a link.
+    (!matches!(host, "" | "localhost" | "127.0.0.1")).then_some(a)
+}
+
+/// 2.0 had no choice about what its bot did, so it's all of that. The bot itself stays off: the old one may still be running.
+fn as_before(d: &mut sm_core::config::Discord, sorted: bool) {
+    (d.talkgroup_channels, d.alerts_channel, d.summary_channel, d.commands, d.voice, d.ask_button) = (true, true, true, true, true, true);
+    // It told errors on the air whenever there were any.
+    (d.audio, d.talkgroup_groups, d.signal_note, d.message_style) = ("link".into(), "area".into(), "always".into(), "detailed".into());
+    if sorted {
+        d.organize.order = "name".into();
+    }
+}
+
 /// Only fills in what hasn't been set up here yet.
 fn settings(env: &HashMap<String, String>, cfg: &ConfigStore) -> Result<()> {
     let get = |k: &str| env.get(k).cloned();
@@ -550,8 +569,13 @@ fn settings(env: &HashMap<String, String>, cfg: &ConfigStore) -> Result<()> {
         if !c.geo.locationiq_key.is_empty() && !c.geo.online.iter().any(|o| o == "locationiq") {
             c.geo.online.push("locationiq".into());
         }
+        fill(&mut c.web.public_url, get("PUBLIC_DOMAIN").and_then(|a| address(&a)));
+        if !c.setup_complete && get("ENABLE_AUTH").is_some_and(|v| v.eq_ignore_ascii_case("true")) {
+            c.web.access = "login".into();
+        }
         if c.notify.discord.bot_token.is_empty() && let Some(t) = get("DISCORD_TOKEN") {
             c.notify.discord.bot_token = t;
+            as_before(&mut c.notify.discord, get("DISCORD_SORT_CHANNELS").is_none_or(|v| !v.eq_ignore_ascii_case("false")));
             if c.notify.discord.organize.pinned.is_empty() && let Some(list) = get("DISCORD_PINNED_CATEGORIES") {
                 c.notify.discord.organize.pinned = list.split('|').map(|n| n.trim().to_string()).filter(|n| !n.is_empty()).collect();
             }
@@ -636,7 +660,7 @@ mod tests {
         std::fs::create_dir_all(old.join("audio/pending-upload/2026/12/01/10")).unwrap();
         std::fs::write(old.join("audio/pending-upload/2026/12/01/10/w.mp3"), "ID3x").unwrap();
         std::fs::write(old.join("data/transcript_corrections.txt"), "# How it works: heard => correct\n\nTombo => Tomball  # a road\n^Area {n} => Edward {n}\n").unwrap();
-        std::fs::write(old.join(".env"), "STORAGE_MODE=minio\nS3_ENDPOINT=https://s3.example.net\nS3_REGION=us-south\nS3_BUCKET_NAME=calls\nS3_ACCESS_KEY_ID=id\nS3_SECRET_ACCESS_KEY=secret\nAI_PROVIDER=openai\nOPENAI_BASE_URL=http://localhost:1234/v1\nOPENAI_MODEL=gemma\nOPENAI_NUM_CTX=32768\nOLLAMA_NUM_CTX=4096\nCAD_ENABLED=true\nCAD_TALK_GROUPS=txwarn:711\nENABLE_MAPPED_TALK_GROUPS=true\nMAPPED_TALK_GROUPS=711,900\nCAD_AGENCY_PREFIXES=MCFD=Montgomery|SMCFD=South Montgomery\nENABLE_SUMMARY_TALK_GROUPS=true\nSUMMARY_TALK_GROUPS=711,txwarn:900,5\nDISCORD_TOKEN=t\nDISCORD_PINNED_CATEGORIES='Admin|Hooks Airport'\nTALK_GROUP_900=Montgomery County\n").unwrap();
+        std::fs::write(old.join(".env"), "STORAGE_MODE=minio\nS3_ENDPOINT=https://s3.example.net\nS3_REGION=us-south\nS3_BUCKET_NAME=calls\nS3_ACCESS_KEY_ID=id\nS3_SECRET_ACCESS_KEY=secret\nAI_PROVIDER=openai\nOPENAI_BASE_URL=http://localhost:1234/v1\nOPENAI_MODEL=gemma\nOPENAI_NUM_CTX=32768\nOLLAMA_NUM_CTX=4096\nCAD_ENABLED=true\nCAD_TALK_GROUPS=txwarn:711\nENABLE_MAPPED_TALK_GROUPS=true\nMAPPED_TALK_GROUPS=711,900\nCAD_AGENCY_PREFIXES=MCFD=Montgomery|SMCFD=South Montgomery\nENABLE_SUMMARY_TALK_GROUPS=true\nSUMMARY_TALK_GROUPS=711,txwarn:900,5\nDISCORD_TOKEN=t\nPUBLIC_DOMAIN=scanner.example.net/\nENABLE_AUTH=true\nDISCORD_PINNED_CATEGORIES='Admin|Hooks Airport'\nTALK_GROUP_900=Montgomery County\n").unwrap();
         let key = "2026/12/01/10/20261201_100000_txwarn_Disp_TO_711_FROM_1001.m4a";
         let board = serde_json::json!({ "type": "CPR in progress", "address": "431 Sample Rd", "lat": 30.0, "lon": -95.5, "closedBy": "radio", "mergedInto": null,
             "units": [["E74", { "name": "Engine 74", "status": "clear", "at": 1_796_120_300, "agency": "Spring FD" }], ["R1001", { "name": "Radio 1001", "status": "on scene", "at": 1_796_120_100, "agency": null }]],
@@ -694,6 +718,11 @@ mod tests {
         assert_eq!(c.cad.agency_prefixes[0].0, "SMCFD");
         assert!(!c.notify.discord.enabled, "the old bot may still be running");
         assert_eq!(c.notify.discord.organize.pinned, ["Admin", "Hooks Airport"]);
+        let d = &c.notify.discord;
+        assert!(d.talkgroup_channels && d.alerts_channel && d.summary_channel && d.commands && d.voice && !d.incident_channel);
+        assert_eq!((d.organize.order.as_str(), d.audio.as_str(), d.message_style.as_str()), ("name", "link", "detailed"));
+        assert_eq!((c.web.public_url.as_str(), c.web.access.as_str()), ("http://scanner.example.net", "login"));
+        assert_eq!((address("https://a.b/"), address("localhost:85"), address("")), (Some("https://a.b".into()), None, None));
         let summed: Vec<String> = db.read(|d| Ok(d.prepare("SELECT s.key||':'||t.tgid FROM talkgroups t JOIN systems s ON s.id=t.system_id WHERE t.system_id||':'||t.tgid IN (SELECT value FROM json_each(?1)) ORDER BY 1")?.query_map([serde_json::to_string(&c.ai.summary_talkgroups)?], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?)).unwrap();
         assert_eq!(summed, ["moco:711", "txwarn:711", "txwarn:900"]);
     }

@@ -515,7 +515,7 @@ pub struct Discord {
     pub incident_threads: bool,
     /// How posted calls can be heard: "link" (to this website; the file when it has no public address), "file", "both" or "off".
     pub audio: String,
-    /// How posted calls look: "spaced" (each talker apart) or "compact" (a line each).
+    /// How posted calls look: "spaced" (each talker apart), "detailed" (that, with the type, tones and alert words) or "compact" (a line each).
     pub message_style: String,
     /// When each talker spoke and for how long.
     pub show_times: bool,
