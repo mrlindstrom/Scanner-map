@@ -22,6 +22,6 @@ COPY --from=build /src/target/release/scanner-map /usr/local/bin/
 ENV SCANNER_MAP_DATA=/data SCANNER_MAP_DOCKER=1
 USER scanner
 VOLUME /data
-EXPOSE 3000
-HEALTHCHECK --interval=30s --start-period=30s CMD curl -fsS http://127.0.0.1:3000/healthz || exit 1
+EXPOSE 3900
+HEALTHCHECK --interval=30s --start-period=30s CMD curl -fsS http://127.0.0.1:3900/healthz || exit 1
 ENTRYPOINT ["tini", "--", "scanner-map", "--no-browser"]

@@ -35,7 +35,7 @@ a dispatch board with incidents and units, alerts on your phone, and Discord. It
 
 On a Mac, speech to text also needs `brew install whisper-cpp`, or an online service.
 
-Then open http://localhost:3000. The setup asks for an account and your area, looks at your hardware, and suggests a speech and AI
+Then open http://localhost:3900. The setup asks for an account and your area, looks at your hardware, and suggests a speech and AI
 model that fits it. It downloads and runs those for you.
 
 **Only want a look?** `scanner-map demo` plays made-up calls and touches nothing of yours.

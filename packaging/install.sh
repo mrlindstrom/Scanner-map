@@ -50,5 +50,5 @@ else
   else
     "$dir/scanner-map" service install || say "Start it with: $bin/scanner-map"
   fi
-  say "Open http://localhost:3000 to set it up."
+  say "Open http://localhost:3900 to set it up."
 fi

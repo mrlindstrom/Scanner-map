@@ -8,6 +8,6 @@ export default defineConfig(async ({ mode }) => ({
     ...(mode === 'mock' ? [(await import('./mock/plugin')).mockServer()] : []),
   ],
   build: { target: 'es2022', emptyOutDir: true, assetsInlineLimit: 0, chunkSizeWarningLimit: 1100, modulePreload: { polyfill: false } },
-  server: { port: 5199, proxy: mode === 'mock' ? undefined : { '/api': { target: 'http://localhost:3000', ws: true } } },
+  server: { port: 5199, proxy: mode === 'mock' ? undefined : { '/api': { target: 'http://localhost:3900', ws: true } } },
   test: { include: ['src/**/*.test.ts'] },
 }))

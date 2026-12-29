@@ -153,7 +153,7 @@ fn check(file: &Path, audio: bool) -> Result<()> {
         // Everybody signs in again; the old computer's cookies are nobody's business here.
         tx.execute("DELETE FROM sessions", [])?;
         if audio {
-            tx.execute("UPDATE calls SET audio_place='local' WHERE audio_place<>'remote'", [])?;
+            tx.execute("UPDATE calls SET audio_place='local' WHERE audio_place NOT IN ('remote','borrowed')", [])?;
         }
         Ok(())
     })?;
@@ -272,7 +272,7 @@ mod tests {
         let before = finish(b.path()).unwrap().expect("something was replaced");
         let (cfg, db) = (ConfigStore::open(b.path()).unwrap(), Db::open(&b.path().join(DATABASE)).unwrap());
         let c = cfg.get();
-        assert_eq!((c.site.name.as_str(), c.web.port, c.web.upload_ports.as_slice(), c.notify.discord.enabled), ("With 3", 3000, [3123].as_slice(), false));
+        assert_eq!((c.site.name.as_str(), c.web.port, c.web.upload_ports.as_slice(), c.notify.discord.enabled), ("With 3", 3900, [3123].as_slice(), false));
         assert_eq!(db.read(|c| Ok(c.query_row("SELECT COUNT(*) FROM calls", [], |r| r.get::<_, i64>(0))?)).unwrap(), 3);
         assert_eq!(std::fs::read(b.path().join("audio/2026/12/26/2.wav")).unwrap(), b"sound 2");
         assert!(b.path().join("clips.key").exists() && !b.path().join("discord.json").exists() && !b.path().join(WAITING).exists());

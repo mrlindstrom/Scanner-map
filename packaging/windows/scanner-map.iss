@@ -34,7 +34,7 @@ Source: "..\..\LICENSE"; DestDir: "{app}"
 Source: "..\..\THIRD-PARTY.md"; DestDir: "{app}"
 
 [INI]
-Filename: "{app}\Open Scanner Map.url"; Section: "InternetShortcut"; Key: "URL"; String: "http://localhost:3000"
+Filename: "{app}\Open Scanner Map.url"; Section: "InternetShortcut"; Key: "URL"; String: "http://localhost:3900"
 
 [Icons]
 Name: "{group}\Open Scanner Map"; Filename: "{app}\Open Scanner Map.url"
@@ -43,7 +43,7 @@ Name: "{autodesktop}\Scanner Map"; Filename: "{app}\Open Scanner Map.url"; Tasks
 
 [Run]
 Filename: "{app}\scanner-map.exe"; Parameters: "service install"; StatusMsg: "Starting Scanner Map..."; Tasks: autostart; Flags: runhidden waituntilterminated
-Filename: "http://localhost:3000"; Description: "Open Scanner Map"; Tasks: autostart; Flags: postinstall shellexec nowait skipifsilent
+Filename: "http://localhost:3900"; Description: "Open Scanner Map"; Tasks: autostart; Flags: postinstall shellexec nowait skipifsilent
 Filename: "{app}\scanner-map.exe"; Description: "Start Scanner Map"; Tasks: not autostart; Flags: postinstall nowait skipifsilent
 
 [UninstallRun]

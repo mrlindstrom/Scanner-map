@@ -93,13 +93,13 @@ async fn every_provider_is_asked_its_own_way() {
 #[tokio::test]
 async fn picky_servers_get_a_plainer_request_and_it_is_remembered() {
     let no = (400, "", json!({ "error": { "message": "unknown field" } }).to_string());
-    let s = server(vec![no.clone(), no, (200, "", openai(&format!("<think>hm</think>```json\n{}\n```", form())))], Duration::ZERO).await;
+    let s = server(vec![no.clone(), no.clone(), no, (200, "", openai(&format!("<think>hm</think>```json\n{}\n```", form())))], Duration::ZERO).await;
     let (ai, _cfg, _dir) = ai("openai", &s.url, |_| {});
     assert_eq!(ai.extract(&req()).await.by, "ai");
     assert_eq!(ai.extract(&req()).await.by, "ai");
     let seen = s.seen.lock().unwrap();
-    assert_eq!(seen.len(), 4);
-    assert_eq!(seen[3].1["response_format"]["type"], "json_object");
+    assert_eq!(seen.len(), 5);
+    assert_eq!(seen[4].1["response_format"]["type"], "json_object");
 }
 
 #[tokio::test]

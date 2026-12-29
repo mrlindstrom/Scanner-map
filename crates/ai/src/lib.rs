@@ -412,9 +412,10 @@ impl Ai {
         self.0.bus.send(Event::StatusChanged);
     }
 
-    /// Whole lines that fit in the model's window beside the prompt and the answer.
+    /// Whole lines that fit in the model's window beside the prompt and the answer. Dispatch talk is full of numbers and
+    /// names: about 1.75 characters make a token, measured on real calls. Too much makes the server refuse it all.
     fn fitting(&self, lines: &str, keep_start: bool) -> String {
-        let budget = (self.0.cfg.get().ai.context_tokens.max(2048) as usize - 1200).saturating_sub(ANSWER_TOKENS as usize).max(500) * 3;
+        let budget = (self.0.cfg.get().ai.context_tokens.max(2048) as usize - 1200).saturating_sub(ANSWER_TOKENS as usize).max(500) * 8 / 5;
         let mut used = 0;
         let mut fits = |l: &&str| { used += l.len() + 1; used <= budget };
         if keep_start { lines.lines().take_while(&mut fits).collect::<Vec<_>>().join("\n") } else {
@@ -436,7 +437,7 @@ fn off(cfg: &config::Ai) -> Option<Off> {
 }
 
 fn slots(cfg: &config::Ai) -> usize {
-    match (cfg.concurrency, cfg.provider.as_str()) { (0, "openai" | "anthropic") => 4, (0, _) => 1, (n, _) => n.min(32) as usize }
+    match (cfg.concurrency, cfg.provider.as_str()) { (0, "openai") if client::at_home(&cfg.url) => 1, (0, "openai" | "anthropic") => 4, (0, _) => 1, (n, _) => n.min(32) as usize }
 }
 
 /// Takes out references to calls that weren't in the list.
