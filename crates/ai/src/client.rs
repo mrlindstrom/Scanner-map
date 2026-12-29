@@ -314,7 +314,7 @@ mod tests {
 
     #[test]
     fn knows_a_server_at_home() {
-        for u in ["http://localhost:1234/v1", "localhost:1234", "http://10.1.0.200:9", "192.168.1.4", "http://[::1]:1234/v1", "http://tower:1234", "http://gpu.local/v1"] {
+        for u in ["http://localhost:1234/v1", "localhost:1234", "http://10.0.0.5:9", "192.168.1.4", "http://[::1]:1234/v1", "http://tower:1234", "http://gpu.local/v1"] {
             assert!(at_home(u), "{u}");
         }
         for u in ["", "https://api.openai.com/v1", "https://openrouter.ai/api/v1", "http://8.8.8.8:1234"] {

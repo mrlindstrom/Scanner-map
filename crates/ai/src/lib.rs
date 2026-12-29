@@ -154,18 +154,32 @@ impl Ai {
 
     /// Reads one transcript. Never fails: whatever goes wrong with the model, the rules' reading comes back.
     pub async fn extract(&self, req: &ExtractRequest) -> Extraction {
+        self.read(req, Prio::Normal).await
+    }
+    /// The same for a call the AI missed, behind everything that comes in now. Still `missed` when it didn't get to it.
+    pub async fn extract_late(&self, req: &ExtractRequest) -> Extraction {
+        self.read(req, Prio::Low).await
+    }
+
+    async fn read(&self, req: &ExtractRequest, prio: Prio) -> Extraction {
         let by_rules = rules::extract(req);
         let cfg = self.0.cfg.get();
-        let slots = self.places(&cfg.ai);
-        if self.unavailable(&cfg.ai).is_some() || rules::is_trivial(&by_rules, &req.transcript) || self.0.queue.load().1 >= MAX_WAITING * slots {
+        if rules::is_trivial(&by_rules, &req.transcript) {
             return by_rules;
         }
+        // Off by choice misses nothing.
+        let away = || matches!(self.unavailable(&self.0.cfg.get().ai), Some(Off::Paused | Off::Cooling));
+        let slots = self.places(&cfg.ai);
+        if self.unavailable(&cfg.ai).is_some() || self.0.queue.load().1 >= MAX_WAITING * slots {
+            return Extraction { missed: away() || prio == Prio::Low, ..by_rules };
+        }
         let (system, user) = (prompt::extract_system(), prompt::extract_user(req));
-        match self.structured(&system, &user, &prompt::extract_schema(), Prio::Normal, EXTRACT_TOKENS).await {
+        match self.structured(&system, &user, &prompt::extract_schema(), prio, EXTRACT_TOKENS).await {
             Ok(v) => check::merge(&v, &req.transcript, by_rules),
             Err(e) => {
                 tracing::debug!("The rules read this call instead of the AI: {e:#}");
-                by_rules
+                // One odd answer would come again; a server that is gone comes back.
+                Extraction { missed: away() || e.is::<Busy>(), ..by_rules }
             }
         }
     }

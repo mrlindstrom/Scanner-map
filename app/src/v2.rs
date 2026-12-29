@@ -53,6 +53,7 @@ pub fn import(cfg: &ConfigStore, db: &Db, folder: &Path, tell: &dyn Fn(f32, Stri
         n.talkgroups = talkgroups(&old, db)?;
         n.radios = radios(&old, db)?;
         choices(&env, db)?;
+        summary_talkgroups(&env, db, cfg)?;
         n.incidents = crate::v2_board::incidents(&old, db, tell)?;
         n.accounts = accounts(&old, db)?;
     }
@@ -165,16 +166,14 @@ fn choices(env: &HashMap<String, String>, db: &Db) -> Result<()> {
     ];
     db.write(|tx| {
         for (column, list, listed_is_on) in lists {
-            // "711" is that number on every system, "txwarn:711" only there.
-            let list: HashSet<String> = list.split(',').map(|e| e.trim().to_lowercase()).filter(|e| !e.is_empty()).collect();
+            let list = listed(list);
             let used: bool = tx.query_row(&format!("SELECT EXISTS(SELECT 1 FROM talkgroups WHERE {column}=0)"), [], |r| r.get(0))?;
             if list.is_empty() || used {
                 continue;
             }
             let all: Vec<(i64, i64, String)> = tx.prepare("SELECT t.system_id,t.tgid,s.key FROM talkgroups t JOIN systems s ON s.id=t.system_id")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<rusqlite::Result<_>>()?;
             for (sys, tgid, key) in all {
-                let listed = list.contains(&tgid.to_string()) || list.contains(&format!("{key}:{tgid}"));
-                if listed != listed_is_on {
+                if is_listed(&list, &key, tgid) != listed_is_on {
                     tx.execute(&format!("UPDATE talkgroups SET {column}=0 WHERE system_id=?1 AND tgid=?2"), [sys, tgid])?;
                 }
             }
@@ -187,6 +186,29 @@ fn choices(env: &HashMap<String, String>, db: &Db) -> Result<()> {
         }
         Ok(())
     })
+}
+
+/// The talkgroups the summary was limited to. Here a list has the number each system has in this database.
+fn summary_talkgroups(env: &HashMap<String, String>, db: &Db, cfg: &ConfigStore) -> Result<()> {
+    if !env.get("ENABLE_SUMMARY_TALK_GROUPS").is_some_and(|v| v.eq_ignore_ascii_case("true")) || !cfg.get().ai.summary_talkgroups.is_empty() {
+        return Ok(());
+    }
+    let list = listed(env.get("SUMMARY_TALK_GROUPS").map(String::as_str).unwrap_or_default());
+    let found: Vec<String> = db.read(|c| {
+        let all: Vec<(i64, i64, String)> = c.prepare("SELECT t.system_id,t.tgid,s.key FROM talkgroups t JOIN systems s ON s.id=t.system_id ORDER BY 1,2")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<rusqlite::Result<_>>()?;
+        Ok(all.into_iter().filter(|(_, tgid, key)| is_listed(&list, key, *tgid)).map(|(sys, tgid, _)| format!("{sys}:{tgid}")).collect())
+    })?;
+    if !found.is_empty() {
+        cfg.update(|c| c.ai.summary_talkgroups = found)?;
+    }
+    Ok(())
+}
+/// "711" is that number on every system, "txwarn:711" only there.
+fn listed(list: &str) -> HashSet<String> {
+    list.split(',').map(|e| e.trim().to_lowercase()).filter(|e| !e.is_empty()).collect()
+}
+fn is_listed(list: &HashSet<String>, system: &str, tgid: i64) -> bool {
+    list.contains(&tgid.to_string()) || list.contains(&format!("{}:{tgid}", system.to_lowercase()))
 }
 
 /// People sign in as before. Only "admin" could change things in 2.0.
@@ -530,6 +552,9 @@ fn settings(env: &HashMap<String, String>, cfg: &ConfigStore) -> Result<()> {
         }
         if c.notify.discord.bot_token.is_empty() && let Some(t) = get("DISCORD_TOKEN") {
             c.notify.discord.bot_token = t;
+            if c.notify.discord.organize.pinned.is_empty() && let Some(list) = get("DISCORD_PINNED_CATEGORIES") {
+                c.notify.discord.organize.pinned = list.split('|').map(|n| n.trim().to_string()).filter(|n| !n.is_empty()).collect();
+            }
         }
         if c.ai.provider == "off" {
             match get("AI_PROVIDER").map(|p| p.to_lowercase()).as_deref() {
@@ -611,7 +636,7 @@ mod tests {
         std::fs::create_dir_all(old.join("audio/pending-upload/2026/12/01/10")).unwrap();
         std::fs::write(old.join("audio/pending-upload/2026/12/01/10/w.mp3"), "ID3x").unwrap();
         std::fs::write(old.join("data/transcript_corrections.txt"), "# How it works: heard => correct\n\nTombo => Tomball  # a road\n^Area {n} => Edward {n}\n").unwrap();
-        std::fs::write(old.join(".env"), "STORAGE_MODE=minio\nS3_ENDPOINT=https://s3.example.net\nS3_REGION=us-south\nS3_BUCKET_NAME=calls\nS3_ACCESS_KEY_ID=id\nS3_SECRET_ACCESS_KEY=secret\nAI_PROVIDER=openai\nOPENAI_BASE_URL=http://localhost:1234/v1\nOPENAI_MODEL=gemma\nOPENAI_NUM_CTX=32768\nOLLAMA_NUM_CTX=4096\nCAD_ENABLED=true\nCAD_TALK_GROUPS=txwarn:711\nENABLE_MAPPED_TALK_GROUPS=true\nMAPPED_TALK_GROUPS=711,900\nCAD_AGENCY_PREFIXES=MCFD=Montgomery|SMCFD=South Montgomery\nTALK_GROUP_900=Montgomery County\n").unwrap();
+        std::fs::write(old.join(".env"), "STORAGE_MODE=minio\nS3_ENDPOINT=https://s3.example.net\nS3_REGION=us-south\nS3_BUCKET_NAME=calls\nS3_ACCESS_KEY_ID=id\nS3_SECRET_ACCESS_KEY=secret\nAI_PROVIDER=openai\nOPENAI_BASE_URL=http://localhost:1234/v1\nOPENAI_MODEL=gemma\nOPENAI_NUM_CTX=32768\nOLLAMA_NUM_CTX=4096\nCAD_ENABLED=true\nCAD_TALK_GROUPS=txwarn:711\nENABLE_MAPPED_TALK_GROUPS=true\nMAPPED_TALK_GROUPS=711,900\nCAD_AGENCY_PREFIXES=MCFD=Montgomery|SMCFD=South Montgomery\nENABLE_SUMMARY_TALK_GROUPS=true\nSUMMARY_TALK_GROUPS=711,txwarn:900,5\nDISCORD_TOKEN=t\nDISCORD_PINNED_CATEGORIES='Admin|Hooks Airport'\nTALK_GROUP_900=Montgomery County\n").unwrap();
         let key = "2026/12/01/10/20261201_100000_txwarn_Disp_TO_711_FROM_1001.m4a";
         let board = serde_json::json!({ "type": "CPR in progress", "address": "431 Sample Rd", "lat": 30.0, "lon": -95.5, "closedBy": "radio", "mergedInto": null,
             "units": [["E74", { "name": "Engine 74", "status": "clear", "at": 1_796_120_300, "agency": "Spring FD" }], ["R1001", { "name": "Radio 1001", "status": "on scene", "at": 1_796_120_100, "agency": null }]],
@@ -668,6 +693,9 @@ mod tests {
         assert_eq!(c.speech.corrections, ["Tombo => Tomball  # a road", "^Area {n} => Edward {n}"]);
         assert_eq!(c.cad.agency_prefixes[0].0, "SMCFD");
         assert!(!c.notify.discord.enabled, "the old bot may still be running");
+        assert_eq!(c.notify.discord.organize.pinned, ["Admin", "Hooks Airport"]);
+        let summed: Vec<String> = db.read(|d| Ok(d.prepare("SELECT s.key||':'||t.tgid FROM talkgroups t JOIN systems s ON s.id=t.system_id WHERE t.system_id||':'||t.tgid IN (SELECT value FROM json_each(?1)) ORDER BY 1")?.query_map([serde_json::to_string(&c.ai.summary_talkgroups)?], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?)).unwrap();
+        assert_eq!(summed, ["moco:711", "txwarn:711", "txwarn:900"]);
     }
 
     #[test]
