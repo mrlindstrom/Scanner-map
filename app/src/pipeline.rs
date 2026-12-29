@@ -6,6 +6,7 @@
 use crate::{alerts::Alerts, store};
 use anyhow::{Context, Result};
 use async_trait::async_trait;
+use futures_util::{StreamExt, stream};
 use sm_storage::examples::{Fix, Fixed};
 use sm_audio::Pcm;
 use sm_core::{Bus, Call, CallStatus, ConfigStore, Db, Event, Extraction, IncomingCall, Placement, Talkgroup, Transcript, config::NotifyChannel, db, now_ms};
@@ -17,6 +18,15 @@ use std::ops::Deref;
 use std::sync::{Arc, Mutex, atomic::{AtomicI64, Ordering}};
 use std::time::Duration;
 use tokio::sync::{Notify, Semaphore};
+
+/// What became of a missed call.
+enum Late {
+    Read(Box<(Call, Talkgroup, Extraction, Option<Placement>)>),
+    /// Deleted meanwhile.
+    Gone,
+    /// The AI didn't get to it.
+    NotNow,
+}
 
 /// Calls in work at once. Speech and AI have their own, tighter limits.
 const IN_WORK: usize = 16;
@@ -271,10 +281,20 @@ impl Pipeline {
         let now = now_ms();
         let missed = self.db.read_async(move |c| store::missed(c, now - CATCH_UP_MS)).await?;
         let (all, mut done, mut told) = (missed.len(), 0, false);
+        // Several are read side by side, but they come out, and reach the board, in the order they were made.
+        let ids: Vec<i64> = missed.iter().map(|(id, _)| *id).collect();
+        let mut read = stream::iter(ids).map(|id| { let me = self.clone(); async move { me.read_late(id).await } }).buffered(self.ai.late_at_once()).boxed();
         for (n, (id, at)) in missed.into_iter().enumerate() {
             // The board's clock stands still at this call, or what is opened now would close before the next is read.
             self.behind.store(if now_ms() - at < BOARD_CATCH_UP_MS { at } else { 0 }, Ordering::Relaxed);
-            match self.read_again(id).await {
+            let Some(late) = read.next().await else { break };
+            let kept = match late {
+                Ok(Late::Read(r)) => self.keep_late(*r).await.map(|()| true),
+                Ok(Late::Gone) => Ok(true),
+                Ok(Late::NotNow) => Ok(false),
+                Err(e) => Err(e),
+            };
+            match kept {
                 Ok(true) => done += 1,
                 // It went away again; the rest waits.
                 Ok(false) => break,
@@ -303,22 +323,26 @@ impl Pipeline {
         match self.behind.load(Ordering::Relaxed) { 0 => now_ms(), at => at.min(now_ms()) }
     }
 
-    /// False when the AI didn't get to it. Nobody is alerted: it isn't news any more.
-    async fn read_again(&self, id: i64) -> Result<bool> {
-        let Some((call, tg, _)) = self.db.read_async(move |c| store::for_work(c, id)).await? else { return Ok(true) };
+    async fn read_late(&self, id: i64) -> Result<Late> {
+        let Some((call, tg, _)) = self.db.read_async(move |c| store::for_work(c, id)).await? else { return Ok(Late::Gone) };
         let question = self.question(&call, &tg).await?;
-        let Ok(mut ex) = tokio::time::timeout(LATE_WAIT, self.ai.extract_late(&question)).await else { return Ok(false) };
+        let Ok(mut ex) = tokio::time::timeout(LATE_WAIT, self.ai.extract_late(&question)).await else { return Ok(Late::NotNow) };
         if ex.missed {
-            return Ok(false);
+            return Ok(Late::NotNow);
         }
         let placement = self.places(&call, &tg, &mut ex).await;
+        Ok(Late::Read(Box::new((call, tg, ex, placement))))
+    }
+    /// Nobody is alerted: it isn't news any more.
+    async fn keep_late(&self, (call, tg, ex, placement): (Call, Talkgroup, Extraction, Option<Placement>)) -> Result<()> {
+        let id = call.id;
         let (min, keywords, text, stored) = (self.cfg.get().geo.min_confidence, self.alerts.keywords_in(&call.transcript), call.transcript.clone(), ex.clone());
         let (ours, call) = self.db.write_async(move |tx| {
             let ours = store::is_as_read(tx, id, &text)?;
             if ours { store::understanding(tx, id, &stored, placement.as_ref(), min, &keywords)? } else { store::not_missed(tx, id)? }
             Ok((ours, db::call(tx, id)?))
         }).await?;
-        let Some(mut call) = call else { return Ok(true) };
+        let Some(mut call) = call else { return Ok(()) };
         if ours && tg.cad && self.cfg.get().cad.enabled && call.incident_id.is_none() && now_ms() - call.started_at < BOARD_CATCH_UP_MS {
             match self.cad.handle_late(&call, &ex).await {
                 Ok(on) => call.incident_id = on,
@@ -326,7 +350,7 @@ impl Pipeline {
             }
         }
         self.bus.send(Event::CallUpdated(Box::new(call)));
-        Ok(true)
+        Ok(())
     }
 
     /// Tones and words. None when this call isn't to be transcribed.

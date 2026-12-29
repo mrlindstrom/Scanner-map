@@ -160,6 +160,10 @@ impl Ai {
     pub async fn extract_late(&self, req: &ExtractRequest) -> Extraction {
         self.read(req, Prio::Low).await
     }
+    /// How many of those to have in work: one place stays free, so a call that comes in now doesn't wait for one to end.
+    pub fn late_at_once(&self) -> usize {
+        self.places(&self.0.cfg.get().ai).saturating_sub(1).max(1)
+    }
 
     async fn read(&self, req: &ExtractRequest, prio: Prio) -> Extraction {
         let by_rules = rules::extract(req);
