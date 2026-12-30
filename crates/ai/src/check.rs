@@ -494,6 +494,14 @@ mod tests {
     }
 
     #[test]
+    fn a_weapons_disturbance_is_more_urgent_than_a_disturbance() {
+        let read = |said: &str| { let e = run(said, json!({ "calls": [{ "new_dispatch": true, "type": "Disturbance", "category": "disturbance", "priority": "p3", "locations": [{ "house_number": "1200", "street": "Sample Drive" }] }] })); (e.incident_type.unwrap_or_default(), e.priority) };
+        assert_eq!(read("Weapons disturbance 1200 Sample Drive reference number 12."), ("Weapons disturbance".to_string(), Some(Priority::P2)));
+        assert_eq!(read("Weapons disturbance 1200 Sample Drive, boyfriend has poured gasoline all over the house."), ("Threat to start a fire".to_string(), Some(Priority::P1)));
+        assert_eq!(read("Disturbance 1200 Sample Drive."), ("Disturbance".to_string(), Some(Priority::P3)));
+    }
+
+    #[test]
     fn the_time_is_no_house_number() {
         let number = |said: &str, n: &str, clock: &str| without_clock(run(said, answer(json!([{ "house_number": n, "street": "Sample Road" }]), json!([]))), said, clock).locations.into_iter().map(|l| (l.house_number, l.text.contains(n))).collect::<Vec<_>>();
         let (gone, kept) = (vec![(None, false)], |n: &str| vec![(Some(n.to_string()), true)]);

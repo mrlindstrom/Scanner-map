@@ -30,6 +30,8 @@ const TABLE: &[Row] = &[
     (r"stabbing|stab wound|been stabbed", "Stabbing", "weapon", P1, Police),
     (r"drowning|water rescue|person in the water|swift ?water|(?:kayak|canoe|boat)(?:er|ers|s)? (?:is |has )?(?:overturned|capsized|in distress|flipped)|(?:overturned|capsized) (?:kayak|canoe|boat)", "Water rescue", "rescue", P1, Fire),
     (r"(?:person|persons|people|someone|occupants?) (?:are |is )?(?:trapped|pinned)|entrapment|\bpinned\b", TRAPPED, "rescue", P1, Fire),
+    // "Has poured gasoline all over the house": nothing burns yet, and nobody can wait for it.
+    (r"\bpour(?:ed|ing|s)? (?:\w+ )?(?:gas|gasoline|lighter fluid|kerosene) (?:all|over|around|inside|throughout|on (?:him|her|them|it|his|my|their|himself|herself|the (?:house|home|car|vehicle|bed|porch|door|floor)))\b|\bthreat\w* to (?:burn|set|light) (?:\w+ ){1,3}(?:down|on fire|up)\b", "Threat to start a fire", "violence", P1, Police),
     (r"(?:working|box alarm for|report of a)? ?(?:structure|house|building|apartment|townhouse|dwelling|basement|kitchen|commercial|residential|high ?rise|attic|roof|garage) (?:is )?(?:on )?fire(?! alarm)|(?:fire|smoke) (?:in|from) (?:the|a) (?:building|house|apartment|structure|basement|dwelling|kitchen)|smoke (?:coming |showing )?from (?:the|a) (?:building|house|roof|apartment|structure|window|basement)|smoke (?:and|or) (?:fire|flames) showing|working fire|(?:stove|oven|electrical|chimney|appliance|dryer|laundry|deck|porch) fire", "Structure fire", "fire", P1, Fire),
     (r"stuck in (?:an |the )?elevator|elevator (?:rescue|entrapment)|occupied elevator|elevator,? occupied|stuck ele\w+,? occupied", "Elevator rescue", "rescue", P3, Fire),
     (r"(?:vehicle|car|auto|truck|bus) (?:is )?(?:on )?fire(?! (?:department|station|engine))", "Vehicle fire", "fire", P2, Fire),
@@ -57,6 +59,8 @@ const TABLE: &[Row] = &[
     (r"(?:suicidal|\bsuicide\b|attempted suicide|suicide attempt|threatening suicide|jumper)", "Suicidal person", "welfare", P2, Police),
     (r"has fallen|fallen (?:person|patient|subject)|fall (?:victim|with injury|injury)|\bfell\b|a fall\b|for the fall|\bfall e?valuation|lift assist|ground[- ]level fall|\bfall from|\bfall[,.]|\b(?:alpha|bravo|charlie|delta|omega) falls?\b", "Fall", "medical", P3, Ems),
     (r"assault in progress|aggravated assault|armed (?:subject|person|man|suspect)|(?:man|person|subject|suspect|male) with a (?:gun|knife|weapon|handgun|firearm)|brandish|at gunpoint|(?:has|had|with|holding|waving|pulled) (?:a |the )?(?:gun|knife|handgun|firearm|machete)\b", "Person with a weapon", "weapon", P1, Police),
+    // Dispatchers send it as a priority 2, whatever else they say of it.
+    (r"\bweapons? disturbance", "Weapons disturbance", "weapon", P2, Police),
     (r"carjack", "Carjacking", "violence", P1, Police),
     (r"(?:armed |strong[- ]arm(?:ed)? |commercial |bank )?robbery|hold ?up|been robbed", "Robbery", "violence", P1, Police),
     (r"home invasion|(?:burglary|break ?in|breaking and entering|b and e) (?:is )?in progress", "Burglary in progress", "theft", P1, Police),
@@ -204,7 +208,7 @@ pub fn find(text: &str) -> Vec<Kind> {
 pub fn sent_out(text: &str) -> &str {
     static WAITING: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\bholding (?:an?|the|two|three|(?:a )?couple(?: of)?) ").expect("regex"));
     let Some(at) = WAITING.find(text).map(|m| m.start()) else { return text };
-    let is_wait = !find(&text[at..]).is_empty() && !find(&text[at..]).iter().any(|k| k.category == "weapon");
+    let is_wait = !find(&text[at..]).is_empty() && !find(&text[at..]).iter().any(|k| k.category == "weapon" && k.priority == P1 || k.name == "Threat to start a fire");
     if is_wait && !find(&text[..at]).is_empty() { &text[..at] } else { text }
 }
 
@@ -233,7 +237,7 @@ mod tests {
         for (said, want) in [
             ("4200 Battery Lane, chest pain", "Chest pain"), ("12 Battery Lane, ALS1", ""), ("assault and battery", "Assault"), ("for the house fire", "Structure fire"), ("automatic fire alarm, commercial building fire alarm", "Fire alarm"), ("chest pain, 54 year old", "Chest pain"),
             ("there's no fire, chest pain", "Chest pain"), ("negative weapons seen", ""), ("personal injury collision with entrapment", "Rescue, person trapped"), ("collision, no injuries", "Crash"),
-            ("male with a gun", "Person with a weapon"), ("check the welfare", "Welfare check"), ("smoke in the building", "Structure fire"), ("vehicle on fire", "Vehicle fire"), ("subject fell down the stairs", "Fall"),
+            ("male with a gun", "Person with a weapon"), ("check the welfare", "Welfare check"), ("smoke in the building", "Structure fire"), ("Weapons disturbance 1200 Sample Drive", "Weapons disturbance"), ("weapon disturbance, he has a knife", "Person with a weapon"), ("weapons disturbance, boyfriend has poured gasoline all over the house", "Threat to start a fire"), ("she is threatening to burn the house down", "Threat to start a fire"), ("threatening to light it on fire", "Threat to start a fire"), ("he was pouring gas in his car", ""), ("vehicle on fire", "Vehicle fire"), ("subject fell down the stairs", "Fall"),
             ("the residential burglar alarm", "Burglar alarm"), ("test one two", ""), ("Alpha thick person", "Sick or injured person"), ("fall evaluation, routine response", "Fall"), ("Bravo Falls, Box Area 45", "Fall"), ("smoke from the building", "Structure fire"), ("Niagara Falls Road", ""), ("inside gas league", "Gas leak"), ("Inside Gasswick, Box", "Gas leak"), ("stuck elevator occupied", "Elevator rescue"), ("Hartford Ave, Elevator Occupied, Box", "Elevator rescue"), ("Elevary Malfunction Routine", "Elevator problem"), ("elevator malfunction", "Elevator problem"), ("7th floor, fire out", "Fire, already out"), ("smoke from the building", "Structure fire"),
             ("electrical hazard inside", "Wires down"), ("the wired down on Main", "Wires down"), ("suspicious people", "Suspicious person or vehicle"), ("vehicle backed into a wall", "Crash"), ("he got into the car", ""), ("put the car into the garage", ""), ("six person tent", ""), ("Personal Injury Accident Highway, BLS", "Crash with injuries"), ("Person Injury Accident Highway", "Crash with injuries"), ("Charlie CBA", "Stroke"), ("Decrease LSE, ALS1", "Decreased consciousness"), ("decreased LCALS1", "Decreased consciousness"), ("Decrease L.C., ALS1", "Decreased consciousness"), ("Decrease to LCLS1", "Decreased consciousness"), ("decreased left shoulder movement", ""), ("Unknown Emergency, Ambulance 5", "Unknown emergency"), ("house fire, alarms sounding", "Structure fire"), ("fall valuation, routine", "Fall"),
         ] {
@@ -252,7 +256,7 @@ mod tests {
     fn calls_that_wait_are_not_the_one_sent_out() {
         for (said, want) in [
             ("Juvenile vandalized the property on Oak Street, midtown holding a welfare check, checking the 504 holding an alarm", "Vandalism"), ("Mental health call on Elm Street. Uptown holding a family disturbance.", "Mental health call"),
-            ("Uptown holding a disturbance at Oak and Main", "Disturbance"), ("Disturbance, male holding a knife", "Person with a weapon"), ("Disturbance, she is holding a baby", "Disturbance"),
+            ("Uptown holding a disturbance at Oak and Main", "Disturbance"), ("Disturbance, male holding a knife", "Person with a weapon"), ("Disturbance, she is holding a baby", "Disturbance"), ("Weapons disturbance, boyfriend is holding a lighter and has poured gasoline all over the house", "Threat to start a fire"), ("Disturbance on Oak Street, midtown holding a weapons disturbance", "Disturbance"), ("Disturbance on Oak Street, midtown holding a robbery", "Disturbance"),
             ("Charles 86 it's an FSGI, 1200 Sample Forest Drive", "Hit and run"), ("238 meet the citizen 1300 Sample Brook Lane", "Meet the citizen"), ("3 boy meets citizen", "Meet the citizen"), ("Boy for a 911 hang up 1200 Sample Drive", "911 hang-up"), ("B for hang up 211 Sample Park", "911 hang-up"), ("911 hang up, disturbance in the background", "Disturbance"), ("She hung up on them", ""), ("Engine 2, citizen assist at 1200 Sample Court", "Citizen assist"),
         ] {
             assert_eq!(first(sent_out(said)), want, "{said}");
