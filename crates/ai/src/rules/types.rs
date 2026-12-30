@@ -84,6 +84,10 @@ const TABLE: &[Row] = &[
     (r"explosion|bomb threat|suspicious device", "Explosion or bomb threat", "hazmat", P1, Fire),
     (r"\bfire(?: is| was)? (?:already |now )?out\b", "Fire, already out", "fire", P3, Fire),
     (r"elev\w+ malfunction|elevator (?:problem|alarm)|stuck elevator", "Elevator problem", "other", P4, Fire),
+    (r"\b(?:citizens?|public) assist\b|\bassist(?:ing)? (?:a |the )?citizen", "Citizen assist", "other", P3, Fire),
+    // Heard as "211 hang up" and "hang up 211" too, or with the unit number run into it: "34911 hang up".
+    (r"(?:[29]11|\b9-1-1|\b9 1 1)'?s? (?:silent )?hang[- ]?ups?\b|\bhang[- ]?ups? [29]11\b", "911 hang-up", "welfare", P3, Police),
+    (r"\bwreckers? requested\b", "Wrecker requested", "traffic", P4, Police),
     (r"\bmeets? (?:with )?(?:the |a )?citizen", "Meet the citizen", "other", P4, Police),
     (r"investigate|\binvestigation\b|public service|service call|\blockout\b|locked (?:in|out)", "Service call", "other", P4, Other),
 ];
@@ -117,7 +121,26 @@ pub fn usual_name(name: &str) -> Option<Kind> {
     if VAGUE.is_match(name.trim()) {
         return find("sick person").into_iter().next();
     }
+    // "Need a striker" is a wrecker, misheard. They are asked for all day, so only the name is put right and no rule opens a call for one.
+    static WRECKER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^(?:need(?:s|ed)? )?(?:an? )?(?:wrecker|striker|tracker|rutger)s?(?: (?:needed|request))?$").expect("regex"));
+    if WRECKER.is_match(name.trim()) {
+        return find("wrecker requested").into_iter().next();
+    }
     find(name).into_iter().next().or_else(|| heard(name)).filter(|k| !matches!(k.name, "Sick or injured person" | "Service call"))
+}
+
+/// Police shorthand: "B for a minor 802 Oak Street" is an accident and "a local 437 Elm" an alarm, with the address right after.
+/// An ambulance's "local" is something else.
+pub fn police_short(text: &str) -> Option<Kind> {
+    static SHORT: LazyLock<Vec<(Regex, &str)>> = LazyLock::new(|| [
+        (r"(?i)\bwilford,? check", "welfare check"),
+        // FSGI, failure to stop and give information, as it is misheard.
+        (r"(?i)\b(?:fgi|s?sgi|fhg?i|fsg|fs[dj]?i)\b", "fsgi"),
+        (r"(?i)\bminor,? (?:at )?(?:\d{3,}|\d{1,2}[- ]\d{1,3})\b", "minor accident"),
+        (r"(?i)\blocal (?:call )?alarm\b", "residential alarm"),
+        (r"(?i)\blocal,? (?:at )?(?:[1-8]\d{2}|9[02-9]\d|91[02-9]|\d{4,}|\d{1,2}[- ]\d{1,3})\b", "residential alarm"),
+    ].into_iter().map(|(p, means)| (Regex::new(p).expect("regex"), means)).collect());
+    SHORT.iter().find(|(re, _)| re.is_match(text)).and_then(|(_, means)| find(means).into_iter().next())
 }
 
 /// What a dispatch was most likely for when its reason was misheard.
@@ -220,7 +243,7 @@ mod tests {
         for (said, want) in [
             ("Juvenile vandalized the property on Oak Street, midtown holding a welfare check, checking the 504 holding an alarm", "Vandalism"), ("Mental health call on Elm Street. Uptown holding a family disturbance.", "Mental health call"),
             ("Uptown holding a disturbance at Oak and Main", "Disturbance"), ("Disturbance, male holding a knife", "Person with a weapon"), ("Disturbance, she is holding a baby", "Disturbance"),
-            ("Charles 86 it's an FSGI, 1200 Sample Forest Drive", "Hit and run"), ("238 meet the citizen 1300 Sample Brook Lane", "Meet the citizen"), ("3 boy meets citizen", "Meet the citizen"),
+            ("Charles 86 it's an FSGI, 1200 Sample Forest Drive", "Hit and run"), ("238 meet the citizen 1300 Sample Brook Lane", "Meet the citizen"), ("3 boy meets citizen", "Meet the citizen"), ("Boy for a 911 hang up 1200 Sample Drive", "911 hang-up"), ("B for hang up 211 Sample Park", "911 hang-up"), ("911 hang up, disturbance in the background", "Disturbance"), ("She hung up on them", ""), ("Engine 2, citizen assist at 1200 Sample Court", "Citizen assist"),
         ] {
             assert_eq!(first(sent_out(said)), want, "{said}");
         }
@@ -242,7 +265,7 @@ mod tests {
 
     #[test]
     fn one_name_for_one_kind() {
-        for (ai, want) in [("Fall Evaluation Routine", "Fall"), ("Decreased LOC", "Decreased consciousness"), ("Decreased LEC", "Decreased consciousness"), ("Conscious person", "Unconscious person"), ("Conscious and alert", ""), ("Sick", "Sick or injured person"), ("Brushfire", "Outside fire"), ("Suspicious person/vehicle", "Suspicious person or vehicle"), ("Abdominal pain", ""), ("Custody dispute", ""), ("High rise fire", "Structure fire")] {
+        for (ai, want) in [("Striker", "Wrecker requested"), ("Wreckers", "Wrecker requested"), ("Vehicle tracker stolen", ""), ("Fall Evaluation Routine", "Fall"), ("Decreased LOC", "Decreased consciousness"), ("Decreased LEC", "Decreased consciousness"), ("Conscious person", "Unconscious person"), ("Conscious and alert", ""), ("Sick", "Sick or injured person"), ("Brushfire", "Outside fire"), ("Suspicious person/vehicle", "Suspicious person or vehicle"), ("Abdominal pain", ""), ("Custody dispute", ""), ("High rise fire", "Structure fire")] {
             assert_eq!(usual_name(ai).map_or("", |k| k.name), want, "{ai}");
         }
     }

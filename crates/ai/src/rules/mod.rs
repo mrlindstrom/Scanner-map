@@ -162,6 +162,8 @@ fn one(src: &str, req: &ExtractRequest) -> Extraction {
     let fire_alarm = types::find("fire alarm").into_iter().next();
     let is_fire = matches!(req.service, Service::Ems | Service::Fire);
     let plain = if is_fire && plain.is_some_and(|k| k.name == "Burglar alarm") && !types::is_for_police(src) { fire_alarm.as_ref() } else { plain };
+    let short = if req.service == Service::Police && plain.is_none() { types::police_short(src) } else { None };
+    let plain = short.as_ref().or(plain);
     // "House fire with reported entrapment" is a fire first; that somebody is trapped is told beside it.
     let burning = kinds.iter().find(|k| k.name == "Structure fire").filter(|_| plain.is_some_and(|p| p.name == types::TRAPPED));
     let plain = burning.or(plain);
@@ -309,6 +311,31 @@ pub(crate) fn is_speaker(u: &UnitMention) -> bool {
 #[cfg(test)]
 mod split_tests {
     use super::*;
+
+    #[test]
+    fn a_minor_and_a_local_come_with_their_address() {
+        let kind = |said: &str| { let e = extract(&ExtractRequest { transcript: said.into(), role: TalkgroupRole::Dispatch, service: Service::Police, ..Default::default() }); (e.incident_type.unwrap_or_default(), e.is_new_dispatch) };
+        for (said, want) in [
+            ("249 for a minor 802 Oak Street", "Crash"), ("B for a minor 19-410 Sample Way Drive", "Crash"), ("Airline for a local 437 West Elm Street", "Burglar alarm"),
+            ("Boy for local 15135 Sample Drive", "Burglar alarm"), ("1200 Sample Drive for a local alarm", "Burglar alarm"), ("Wilford check 1200 Sample Drive", "Welfare check"), ("B for an FGI 1200 Sample Drive", "Hit and run"), ("Clear, no more wreckers needed 1200 Sample Drive", ""),
+            ("B for a minor 14 year old at 1200 Sample Drive", ""), ("Call the local 911 about 1200 Sample Drive", ""), ("Disturbance with a minor, 1200 Sample Drive", "Disturbance"),
+        ] {
+            assert_eq!(kind(said).0, want, "{said}");
+        }
+        assert!(kind("249 for a minor 802 Oak Street").1);
+    }
+
+    #[test]
+    fn a_farm_road_keeps_its_side() {
+        for (said, number, street) in [
+            ("Welfare check, 2100 fm 1960 road west apartment number 12.", "2100", "fm 1960 road west"), ("Welfare check, 2100 FM 1960 Road East.", "2100", "FM 1960 Road East"),
+            ("Family disturbance 2100 fm 1960 west", "2100", "fm 1960 west"), ("Disturbance, 2100 west fm 1960 road alpha bravo 3", "2100", "west fm 1960"),
+            ("Family disturbance 2100 fm 1960 number 324", "2100", "fm 1960"), ("Disturbance, 2100 fm 1960 west of the store", "2100", "fm 1960"),
+        ] {
+            let e = extract(&ExtractRequest { transcript: said.into(), role: TalkgroupRole::Dispatch, service: Service::Police, ..Default::default() });
+            assert!(e.locations.iter().any(|l| l.house_number.as_deref() == Some(number) && l.street.as_deref() == Some(street)), "{said}: {:?}", e.locations);
+        }
+    }
 
     #[test]
     fn a_commercial_alarm_for_an_engine_is_a_fire_alarm() {

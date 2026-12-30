@@ -44,7 +44,7 @@ impl Said {
     /// "Tommy Hill, figure 635 at 1353" ends with the dispatcher's own number and the time: nobody lives at 635.
     fn is_reference(&self, n: &str) -> bool {
         const NAMED: &[&str] = &["reference", "ref", "figure"];
-        let is_time = |w: &String| w.len() == 4 && w.parse::<u16>().is_ok_and(|t| t / 100 < 24 && t % 100 < 60);
+        let is_time = |w: &String| w.len() == 4 && w.parse::<u16>().is_ok_and(|t| t / 100 <= 24 && t % 100 < 60);
         let mut at = self.list.iter().enumerate().filter(|(_, w)| *w == n).map(|(i, _)| i).peekable();
         n.len() <= 3 && at.peek().is_some() && at.all(|i| {
             let before = &self.list[i.saturating_sub(2)..i];
@@ -232,9 +232,10 @@ fn only_care(kind: &str) -> bool {
 /// "Drug", "Two vehicles", "9i", "Bowl alarm": words out of the text that don't say what happened.
 fn says_nothing(kind: &str) -> bool {
     const PLAIN: &[&str] = &["one", "two", "three", "four", "vehicle", "vehicles", "car", "cars", "trouble", "problem", "call", "male", "female", "person", "subject", "drug", "drugs", "light", "electric", "red", "with", "a", "an", "the"];
+    const ALONE: &[&str] = &["ems", "med", "start", "step", "check", "assist", "report", "residence", "citizen", "trucking"];
     let words = tokens(kind);
     let is_garbled = words.iter().all(|w| w.len() <= 3 && w.bytes().any(|b| b.is_ascii_digit()));
-    is_garbled || words.iter().all(|w| PLAIN.contains(&w.as_str())) || matches!(&words[..], [_, last] if last == "alarm")
+    is_garbled || words.iter().all(|w| PLAIN.contains(&w.as_str())) || matches!(&words[..], [w] if ALONE.contains(&w.as_str())) || matches!(&words[..], [_, last] if last == "alarm")
 }
 
 fn call(v: &Value, said: &Said) -> Extraction {
@@ -268,6 +269,25 @@ fn same_unit(a: &str, b: &str) -> bool {
 fn without_crew(name: &str) -> Option<&str> {
     let rest = name.strip_suffix(['B', 'C', 'D'])?;
     rest.ends_with(|c: char| c.is_ascii_digit()).then_some(rest)
+}
+
+/// "That is clear. 1626 Spring Road and Elm for a minor accident", said at 16:26: dispatchers end with the time, and what
+/// follows it is no house number. One that is read out again, or that starts a block, is meant as an address.
+/// Past midnight some go on with 2419.
+pub fn without_clock(ex: Extraction, transcript: &str, local_time: &str) -> Extraction {
+    const DAY: i32 = 24 * 60;
+    let minutes = |h: &str, m: &str| Some((h.parse::<i32>().ok()?, m.parse::<i32>().ok()?)).filter(|(h, m)| (0..=24).contains(h) && (0..60).contains(m)).map(|(h, m)| h * 60 + m);
+    let Some(now) = local_time.split_whitespace().last().and_then(|t| t.split_once(':')).and_then(|(h, m)| minutes(h, m)) else { return ex };
+    let said = tokens(transcript);
+    let is_clock = |n: &str| n.len() == 4 && n.bytes().all(|b| b.is_ascii_digit()) && said.iter().filter(|w| *w == n).count() == 1
+        && minutes(&n[..2], &n[2..]).is_some_and(|t| { let off = (t - now).rem_euclid(DAY); off.min(DAY - off) <= 2 });
+    let place = |l: LocationMention| {
+        let Some(n) = l.house_number.clone().filter(|n| !l.is_block && is_clock(n)) else { return Some(l) };
+        let text = l.text.trim_start().strip_prefix(&n).map_or(l.text.as_str(), str::trim_start).to_string();
+        Some(LocationMention { house_number: None, text, ..l }).filter(|l| l.street.is_some() || l.place.is_some() || !l.cross_streets.is_empty())
+    };
+    let others = ex.others.into_iter().map(|o| without_clock(o, transcript, local_time)).collect();
+    Extraction { locations: ex.locations.into_iter().filter_map(place).collect(), others, ..ex }
 }
 
 /// The rules quote exactly, so theirs come first; the model fills in what they lack and adds places they missed.
@@ -449,6 +469,20 @@ mod tests {
     }
 
     #[test]
+    fn the_time_is_no_house_number() {
+        let number = |said: &str, n: &str, clock: &str| without_clock(run(said, answer(json!([{ "house_number": n, "street": "Sample Road" }]), json!([]))), said, clock).locations.into_iter().map(|l| (l.house_number, l.text.contains(n))).collect::<Vec<_>>();
+        let (gone, kept) = (vec![(None, false)], |n: &str| vec![(Some(n.to_string()), true)]);
+        assert_eq!(number("That is clear. 1626 Sample Road for a minor accident.", "1626", "Tue 16:26"), gone);
+        assert_eq!(number("That is clear. 1626 Sample Road for a minor accident.", "1626", "Tue 16:28"), gone);
+        assert_eq!(number("Minor accident, 2359 Sample Road.", "2359", "Wed 00:01"), gone);
+        assert_eq!(number("Minor accident, 2419 Sample Road.", "2419", "Wed 00:19"), gone);
+        assert_eq!(number("That is clear. 1626 Sample Road for a minor accident.", "1626", "Tue 16:40"), kept("1626"));
+        assert_eq!(number("That is clear. 1626 Sample Road for a minor accident.", "1626", ""), kept("1626"));
+        assert_eq!(number("Engine 2, 1626 Sample Road. Engine 2, 1626 Sample Road.", "1626", "Tue 16:26")[0].0.as_deref(), Some("1626"), "read out twice");
+        assert_eq!(number("Engine 2, 16260 Sample Road.", "16260", "Tue 16:26"), kept("16260"));
+    }
+
+    #[test]
     fn calling_off_help_sends_nobody() {
         let new = |said: &str| run(said, serde_json::json!({ "calls": [{ "new_dispatch": true, "type": "Wrecker request", "category": "traffic", "locations": [{ "house_number": "1200", "street": "Sample Freeway" }] }] })).is_new_dispatch;
         assert!(!new("No more wreckers, Sample Freeway. No more wreckers, 1200 Sample Freeway."));
@@ -517,10 +551,10 @@ mod tests {
 
     #[test]
     fn words_out_of_the_text_are_no_kind_of_call() {
-        for kind in ["9i", "Two vehicles", "Trouble", "Drug", "Bowl alarm", "Red electric light"] {
+        for kind in ["9i", "Two vehicles", "Trouble", "Drug", "Bowl alarm", "Red electric light", "Med", "Ems", "Start"] {
             assert!(says_nothing(kind), "{kind}");
         }
-        for kind in ["Fire alarm sounding", "Male on street with no clothes on", "Wellness check", "Loud party"] {
+        for kind in ["Fire alarm sounding", "Male on street with no clothes on", "Wellness check", "Loud party", "Citizen assist", "Forgery"] {
             assert!(!says_nothing(kind), "{kind}");
         }
     }
