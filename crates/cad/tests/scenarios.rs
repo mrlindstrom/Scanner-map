@@ -522,6 +522,13 @@ async fn a_call_nobody_took_is_read_out_again() {
         let got = r.say_read(later * 60, POLICE, 0, "Forgery, once more.", second.clone()).await;
         assert_eq!(got == Some(id), same, "{second:?} after {later} min");
     }
+    // Fire dispatchers name the crew they send. Where none was understood, the address may still have a second call later.
+    let r = Radio::new(None);
+    let fall = || Extraction { incident_type: Some("Fall".into()), category: Some("medical".into()), ..read("1201", "Maplewood Drive", "Fall") };
+    let id = r.say_read(0, DISPATCH, 0, "Fall, 1201 Maplewood Drive.", fall()).await.unwrap();
+    r.wait_until(40 * 60).await;
+    assert_eq!(r.incident(id).close_reason.as_deref(), Some("quiet"));
+    assert_ne!(r.say_read(60 * 60, DISPATCH, 0, "Fall, 1201 Maplewood Drive.", fall()).await, Some(id));
 }
 
 #[tokio::test]
@@ -924,6 +931,27 @@ async fn an_incident_nobody_is_known_to_be_on_doesnt_linger() {
     assert_eq!(r.incident(shots).close_reason.as_deref(), Some("quiet"));
 }
 
+/// Officers nobody caught the name of still say when they are done.
+#[tokio::test]
+async fn an_officer_nobody_can_name_clears_it() {
+    let r = Radio::new(None);
+    let fight = r.say(0, POLICE, 700, "We've got a fight at 4511 Walsh Street.").await.unwrap();
+    assert_eq!(r.say(60, POLICE, 700, "You can show me clear.").await, Some(fight));
+    assert!(r.incident(fight).units.is_empty());
+    r.wait_until(10 * 60).await;
+    assert_eq!(r.incident(fight).closed_at, None, "somebody may still say more");
+    r.wait_until(12 * 60).await;
+    assert_eq!(r.incident(fight).close_reason.as_deref(), Some("quiet"));
+
+    // Somebody on the way after that isn't clear.
+    let r = Radio::new(None);
+    let fight = r.say(0, POLICE, 700, "We've got a fight at 4511 Walsh Street.").await.unwrap();
+    r.say(60, POLICE, 700, "You can show me clear.").await;
+    assert_eq!(r.say(90, POLICE, 700, "I'm on the way.").await, Some(fight));
+    r.wait_until(13 * 60).await;
+    assert_eq!(r.incident(fight).closed_at, None);
+}
+
 /// An AI that answers the same each time, and remembers what it was asked.
 #[derive(Default)]
 struct Helper { note: Option<&'static str>, over: Option<&'static str>, same: bool, fails: bool, asked: Mutex<Vec<String>> }
@@ -1063,6 +1091,37 @@ async fn an_ai_that_fails_changes_nothing() {
     r.say(20, DISPATCH, 105, "Engine 5 responding.").await;
     for s in [950, 970] { r.cad.help(r.t0 + s * 1000).await.unwrap(); }
     assert_eq!((j.times("over"), r.incident(id).closed_at), (2, None), "asked again once it may answer");
+}
+
+#[tokio::test]
+async fn a_crew_held_ready_is_done() {
+    let r = Radio::new(None);
+    let id = r.say(0, DISPATCH, CONSOLE, "3120 Birchmont Drive, injured person from a fall, Medic 31.").await.unwrap();
+    r.say(300, TAC, 131, "Medic 31 on scene.").await;
+    r.say(900, TAC, 131, "Medic 31, you can hold us ready, patient refusal.").await;
+    assert_eq!((r.unit("M31").status, r.unit("M31").incident_id), (UnitStatus::Available, None));
+    r.wait_until(1100).await;
+    assert_eq!(r.incident(id).close_reason.as_deref(), Some("radio"));
+}
+
+/// The same officers half an hour later, about cars nobody sent them to.
+#[tokio::test]
+async fn officers_on_something_new_dont_keep_the_last_one_open() {
+    let r = Radio::new(None);
+    const MIN: i64 = 60;
+    let id = r.say(0, POLICE, CONSOLE, "Charles 34, Charles 35, respond for a suicidal subject, 900 Thayer Avenue.").await.unwrap();
+    r.say(5 * MIN, POLICE, 134, "Charles 34 on scene.").await;
+    let heard = r.incident(id).updated_at;
+    // Soon after, whatever they say is about it.
+    assert_eq!(r.say(15 * MIN, POLICE, 134, "Charles 34, he is speaking with us now.").await, Some(id));
+    let last = r.incident(id).updated_at;
+    assert!(last > heard);
+    // Later it is still listed there, but doesn't count as news of it.
+    r.say(40 * MIN, POLICE, 134, "Charles 34, the garage door is up and nobody answers.").await;
+    assert_eq!(r.incident(id).updated_at, last);
+    // The address does, as does its crew leaving.
+    assert_eq!(r.say(42 * MIN, POLICE, 134, "Charles 34, back at 900 Thayer Avenue.").await, Some(id));
+    assert!(r.incident(id).updated_at > last);
 }
 
 #[tokio::test]

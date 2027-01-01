@@ -6,7 +6,7 @@ use crate::place::{Match, Spot};
 use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
-use sm_core::{Extraction, Incident, TalkgroupRole, UnitStatus};
+use sm_core::{Extraction, Incident, Service, TalkgroupRole, UnitStatus};
 
 const MINUTE: i64 = 60_000;
 /// "Engine 74 responding" this soon after a dispatch answers it.
@@ -70,6 +70,9 @@ pub struct Memory {
     pub given: Option<(i64, i64)>,
     /// The note as the AI wrote it. Another one in its place is somebody else's.
     pub note: Option<String>,
+    /// When somebody said they were clear while no unit was known to be on it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cleared_at: Option<i64>,
     /// An incident that is probably the same event, and those a person said are not.
     pub same: Option<i64>,
     pub not_same: Vec<i64>,
@@ -219,7 +222,9 @@ fn dispatch(c: &Connection, open: &[Open], f: &Facts, ex: &Extraction) -> Result
     }
     let closed = load(c, "WHERE i.closed_at>?1 AND i.close_reason='quiet' ORDER BY i.closed_at DESC LIMIT 100", &[&(f.at - REOPEN)])?;
     // Calls nobody has taken yet are read out again now and then, long after they went quiet.
-    let waits = |o: &Open| o.incident.units.is_empty();
+    // Not so on a fire or EMS channel: every dispatch there names a crew, and one without was only misheard.
+    let sends_crews = sm_core::db::talkgroup(c, f.system, f.tgid)?.is_some_and(|t| matches!(t.service, Service::Fire | Service::Ems));
+    let waits = |o: &Open| !sends_crews && o.incident.units.is_empty();
     let again = |o: &Open| f.spot.compare(&o.memory.spot) == Match::Same || waits(o) && ex.incident_type.as_ref() == Some(&o.incident.incident_type) && f.spot.misheard(&o.memory.spot);
     if let Some(o) = closed.iter().find(|o| o.incident.category == kind && (waits(o) || o.incident.closed_at.is_some_and(|c| f.at - c < GONE_COLD) || o.incident.units.iter().any(|u| f.units.iter().any(|m| m.unit == u.unit_id))) && again(o)) {
         return Ok(Verdict::Again(o.incident.id));
@@ -308,6 +313,14 @@ fn score(open: &[Open], o: &Open, f: &Facts, ex: &Extraction, leaving: bool, sha
         s += 0.5;
     }
     s
+}
+
+/// Officers go from one thing to the next without a word to the dispatcher. After a long silence, their names alone don't
+/// keep the old one open; its address, its kind, or their leaving it does.
+pub fn moved_on(i: &Incident, m: &Memory, f: &Facts, ex: &Extraction) -> bool {
+    let is_told = matches!(f.spot.compare(&m.spot), Match::Same | Match::Near) || ex.category.as_deref() == Some(i.category.as_str());
+    let leaves = f.units.iter().any(|u| u.status.is_some_and(|s| !matches!(s, UnitStatus::Dispatched | UnitStatus::EnRoute | UnitStatus::OnScene | UnitStatus::Unknown)));
+    i.service == Service::Police && f.service == Service::Police && !ex.is_new_dispatch && f.at - i.updated_at > RADIO_LOST && !is_told && !leaves
 }
 
 /// A quietly closed incident whose crew turns out to be there still. Not when the crew has been sent elsewhere since.
